@@ -189,7 +189,7 @@ ConnectorPackage.zip
 
 You will also need:
 - **PowerShell 7+** (`brew install --cask powershell` on macOS) to run the package validator script.
-- **`ConnectorPackageValidator.ps1`** - download from Microsoft's repo: [github.com/microsoft/PowerPlatformConnectors/blob/dev/scripts/ConnectorPackageValidator.ps1](https://github.com/microsoft/PowerPlatformConnectors/blob/dev/scripts/ConnectorPackageValidator.ps1).
+- **`ConnectorPackageValidator.ps1`** - download from Microsoft's repo: [github.com/microsoft/PowerPlatformConnectors/blob/dev/scripts/ConnectorPackageValidator.ps1](https://github.com/microsoft/PowerPlatformConnectors/blob/dev/scripts/ConnectorPackageValidator.ps1). Save it as `ConnectorPackage/ConnectorPackageValidator.ps1` so `scripts/build_package.py` runs it.
 - **An Azure Storage account** - Partner Center requires a SAS URI pointing to the uploaded package blob (not a direct file upload). Upload `ConnectorPackage.zip` to a container and generate a SAS URL valid for at least 15 days. See [Grant limited access with SAS](https://learn.microsoft.com/en-us/azure/storage/common/storage-sas-overview).
 
 ### One-time setup in Power Automate
@@ -215,27 +215,15 @@ In [make.powerautomate.com](https://make.powerautomate.com/) → Solutions → *
    6. Repeat for the second solution.
 
    See [Export solutions](https://learn.microsoft.com/en-us/power-apps/maker/data-platform/export-solutions) for the full reference.
-5. **Build the package zips**:
-   ```bash
-   # Create the package directory structure
-   mkdir -p ConnectorPackage/PkgAssets
-   # Move exported solutions into the package
-   mv /path/to/ConnectorSolution.zip /path/to/FlowSolution.zip ConnectorPackage/PkgAssets/
-   # Bundle PkgAssets/ into package.zip
-   cd ConnectorPackage && zip -r package.zip PkgAssets/
-   # Copy intro.md alongside package.zip and assemble the final submission archive
-   cp ../intro.md . && zip ConnectorPackage.zip package.zip intro.md && cd ..
-   ```
-6. **Run the package validator**:
+5. **Build and validate the package**:
 
    ```bash
-   # Note: needs absolute zip path; the second arg is isPluginEnabled (y/n) - use n for a connector
-   pwsh -File ConnectorPackage/ConnectorPackageValidator.ps1 "$(pwd)/ConnectorPackage/ConnectorPackage.zip" n
+   python3 scripts/build_package.py --connector-solution /path/to/ConnectorSolution.zip --flow-solution /path/to/FlowSolution.zip
    ```
 
-   Expected output: `Validation successful: The package structure is correct.`
-7. **Upload to Azure blob storage** and generate a SAS URL (valid ≥15 days) - see the [Azure Storage prerequisite](#building-and-submitting-the-certification-package) above.
-8. **Submit via Partner Center** - [partner.microsoft.com/dashboard](https://partner.microsoft.com/dashboard) → Marketplace offers → Apify connector. On the **Packages** tab, paste the SAS URI. For updates, use **Resubmit** (don't create a new offer). See [Submit a connector for certification](https://learn.microsoft.com/en-us/connectors/custom-connectors/submit-for-certification). In the submission notes, summarize what changed and any previously-failed policy codes addressed.
+   The script checks that both exports are readable solution zips and weren't swapped, copies them into `ConnectorPackage/PkgAssets/`, and builds `ConnectorPackage/ConnectorPackage.zip` with `intro.md` from the repo root. It then runs `scripts/validate.py`, which checks the package structure, that both exports are Unmanaged, and that their Swagger paths, policy and custom code match the repo, plus `ConnectorPackage/ConnectorPackageValidator.ps1` if PowerShell and the script are present. To rebuild from exports already in `PkgAssets/`, run it without arguments. It exits with an error if any check fails.
+6. **Upload to Azure blob storage** and generate a SAS URL (valid ≥15 days) - see the [Azure Storage prerequisite](#building-and-submitting-the-certification-package) above.
+7. **Submit via Partner Center** - [partner.microsoft.com/dashboard](https://partner.microsoft.com/dashboard) → Marketplace offers → Apify connector. On the **Packages** tab, paste the SAS URI. For updates, use **Resubmit** (don't create a new offer). See [Submit a connector for certification](https://learn.microsoft.com/en-us/connectors/custom-connectors/submit-for-certification). In the submission notes, summarize what changed and any previously-failed policy codes addressed.
 
 ### After submission: the testing window
 
