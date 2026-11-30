@@ -13,7 +13,9 @@ public class Script : ScriptBase {
   private const string OP_RUN_TASK_ID = "RunTask";
   private const string OP_SCRAPE_SINGLE_URL_ID = "ScrapeSingleUrl";
   private const string OP_GET_DATASET_ITEMS_ID = "GetDatasetItems";
+  private const string OP_WEB_FETCH_ID = "WebFetch";
   private const string SCRAPE_SINGLE_URL_ACTOR_PATH = "/v2/acts/apify~website-content-crawler/runs";
+  private const string WEB_FETCH_ENDPOINT = "https://web-fetch.apify.actor/";
   private const int MAX_WAIT_FOR_FINISH = 60;
 
   /// <summary>
@@ -25,6 +27,11 @@ public class Script : ScriptBase {
     { "onRunTimedOut", "ACTOR.RUN.TIMED_OUT" },
     { "onRunAborted", "ACTOR.RUN.ABORTED" }
   };
+
+  /// <summary>
+  /// Content formats accepted by the Web Fetch Actor.
+  /// </summary>
+  private static readonly string[] WebFetchFormats = { "markdown", "html", "text", "links", "raw" };
 
   /// <summary>
   /// Cached validation rules, lazily initialized on first access.
@@ -48,6 +55,8 @@ public class Script : ScriptBase {
         return await HandleGetDatasetSchema().ConfigureAwait(false);
       case OP_SCRAPE_SINGLE_URL_ID:
         return await HandleScrapeSingleUrl().ConfigureAwait(false);
+      case OP_WEB_FETCH_ID:
+        return await HandleWebFetch().ConfigureAwait(false);
       case "GetKeyValueStoreRecordSchema":
         return await HandleGetKeyValueStoreRecordSchema().ConfigureAwait(false);
       case "DeleteTaskWebhook":
@@ -98,13 +107,12 @@ public class Script : ScriptBase {
   }
 
   /// <summary>
-  /// Handles the ScrapeSingleUrl operation by configuring and executing a web scraping request
-  /// using the Apify Web Scraper actor for a single URL.
-  /// Extracts URL and crawler type from the query string, builds a single-page scrape request, and forwards it.
+  /// Handles the deprecated ScrapeSingleUrl operation, replaced by WebFetch and kept so existing flows keep working.
+  /// Extracts URL and crawler type from the query string, builds a single-page Website Content Crawler input, and forwards it.
   /// </summary>
   /// <returns>
-  /// An <see cref="HttpResponseMessage"/> representing the HTTP response from the Apify Web Scraper actor,
-  /// containing the scraped data and metadata for the specified URL.
+  /// An <see cref="HttpResponseMessage"/> with the created Website Content Crawler run. The run is asynchronous,
+  /// so the scraped content is in its default dataset once the run finishes.
   /// </returns>
   private async Task<HttpResponseMessage> HandleScrapeSingleUrl() {
     try {
@@ -127,7 +135,7 @@ public class Script : ScriptBase {
         return errorResponse;
       }
 
-      // Construct the JSON input body for the Web Scraper actor
+      // Construct the JSON input body for the Website Content Crawler Actor
       var inputBody = new {
         startUrls = new[] { new { url = url } },
         crawlerType = crawlerType,
@@ -157,6 +165,64 @@ public class Script : ScriptBase {
       // Fallback to passthrough on any error
       return await HandlePassthrough().ConfigureAwait(false);
     }
+  }
+
+  /// <summary>
+  /// Handles the WebFetch operation by sending a single page request to the Web Fetch Actor's Standby endpoint.
+  /// Validates the url, formats and headers from the request body, rebuilds the body in the shape
+  /// Web Fetch expects, and returns the page content.
+  /// </summary>
+  /// <returns>
+  /// An <see cref="HttpResponseMessage"/> with the Web Fetch response envelope, or an error in the connector's error shape.
+  /// </returns>
+  private async Task<HttpResponseMessage> HandleWebFetch() {
+    var request = Context.Request;
+
+    JObject input = null;
+    var rawInput = request.Content == null ? null : await request.Content.ReadAsStringAsync().ConfigureAwait(false);
+    if (!string.IsNullOrWhiteSpace(rawInput)) {
+      try {
+        // DateParseHandling.None keeps date-like values as the exact text the user entered.
+        input = JsonConvert.DeserializeObject<JToken>(rawInput, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None }) as JObject;
+      }
+      catch (Newtonsoft.Json.JsonException) {
+        // Reported below as an invalid body.
+      }
+      if (input == null) {
+        var invalidBody = new ValidationResult();
+        invalidBody.AddError("The request body must be a JSON object.");
+        return CreateValidationErrorResponse(invalidBody, "Input validation failed");
+      }
+    }
+
+    var validation = BuildWebFetchBody(input ?? new JObject(), out var body);
+    if (!validation.IsValid) {
+      return CreateValidationErrorResponse(validation, "Input validation failed");
+    }
+
+    request.Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
+    request.RequestUri = new Uri(WEB_FETCH_ENDPOINT);
+
+    // Every call is billed, so send exactly once. Unlike the other handlers there is no passthrough
+    // fallback: it would send a second request, to the virtual /v2/web-fetch path that doesn't exist.
+    HttpResponseMessage response;
+    try {
+      response = await Context.SendAsync(request, CancellationToken).ConfigureAwait(false);
+    }
+    catch (OperationCanceledException) {
+      return CreateErrorResponse(HttpStatusCode.GatewayTimeout, "WEB_FETCH_TIMEOUT",
+        "Web Fetch did not answer in time. The page may still have been fetched and billed.");
+    }
+    catch (HttpRequestException ex) {
+      return CreateErrorResponse(HttpStatusCode.BadGateway, "WEB_FETCH_UNREACHABLE",
+        $"Could not connect to Web Fetch: {ex.Message}");
+    }
+
+    // A target page's own 4xx/5xx arrives as 200 with fetch.httpStatusCode set, so it is content, not an error.
+    if ((int)response.StatusCode < 400) {
+      return response;
+    }
+    return await CreateWebFetchErrorResponse(response).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -838,6 +904,163 @@ public class Script : ScriptBase {
   }
 
   /// <summary>
+  /// Validates the Web Fetch input and builds the request body Web Fetch expects: url, plus formats and
+  /// headers when set.
+  /// </summary>
+  /// <param name="input">The action's input from the request body.</param>
+  /// <param name="body">The body to send to Web Fetch, or null when validation fails.</param>
+  /// <returns>ValidationResult containing all validation errors, if any.</returns>
+  private ValidationResult BuildWebFetchBody(JObject input, out JObject body) {
+    body = null;
+    var result = new ValidationResult();
+
+    var urlToken = input["url"];
+    var url = urlToken != null && urlToken.Type == JTokenType.String ? ((string)urlToken).Trim() : null;
+    if (string.IsNullOrEmpty(url)) {
+      result.AddError("Parameter 'url' is required.");
+    }
+    else {
+      result.Errors.AddRange(ValidateUrl("url", url).Errors);
+    }
+
+    var formats = new List<string>();
+    result.Errors.AddRange(ReadWebFetchFormats(input["formats"], formats).Errors);
+
+    JObject headers = null;
+    var headersToken = input["headers"];
+    // The headers field is JSON text; an object from an expression is accepted too.
+    var headersJson = headersToken == null || headersToken.Type == JTokenType.Null ? null
+      : headersToken.Type == JTokenType.String ? (string)headersToken
+      : headersToken.ToString(Newtonsoft.Json.Formatting.None);
+    if (!string.IsNullOrWhiteSpace(headersJson)) {
+      result.Errors.AddRange(ValidateWebFetchHeaders("headers", headersJson).Errors);
+      TryParseWebFetchHeaders(headersJson, out headers);
+    }
+
+    if (result.Errors.Count > 0) {
+      result.IsValid = false;
+      return result;
+    }
+
+    body = new JObject { ["url"] = url };
+    // Without formats, Web Fetch picks one from the content type.
+    if (formats.Count > 0) {
+      body["formats"] = new JArray(formats);
+    }
+    if (headers != null && headers.Count > 0) {
+      body["headers"] = headers;
+    }
+    return result;
+  }
+
+  /// <summary>
+  /// Reads the requested Web Fetch formats. Accepts a list, or text with one format or several separated by
+  /// commas (for example from an expression). Blank items are skipped and duplicates are removed.
+  /// </summary>
+  /// <param name="token">The formats value from the input, or null when not set.</param>
+  /// <param name="formats">Receives the lowercase formats in the order given.</param>
+  /// <returns>ValidationResult indicating success or failure with error message.</returns>
+  private static ValidationResult ReadWebFetchFormats(JToken token, List<string> formats) {
+    var result = new ValidationResult();
+    if (token == null || token.Type == JTokenType.Null) {
+      return result;
+    }
+
+    IEnumerable<JToken> items;
+    if (token.Type == JTokenType.String) {
+      items = ((string)token).Split(',').Select(item => (JToken)item);
+    }
+    else if (token is JArray array) {
+      items = array;
+    }
+    else {
+      result.AddError("Parameter 'formats' must be a list of formats.");
+      return result;
+    }
+
+    foreach (var item in items) {
+      if (item.Type == JTokenType.Null) {
+        continue;
+      }
+      if (item.Type != JTokenType.String) {
+        result.AddError("Parameter 'formats' must contain only text values.");
+        continue;
+      }
+      var format = ((string)item).Trim().ToLowerInvariant();
+      if (format.Length == 0 || formats.Contains(format)) {
+        continue;
+      }
+      if (WebFetchFormats.Contains(format)) {
+        formats.Add(format);
+      }
+      else {
+        result.AddError($"Parameter 'formats' contains unknown format '{format}'. Valid formats: {string.Join(", ", WebFetchFormats)}.");
+      }
+    }
+    return result;
+  }
+
+  /// <summary>
+  /// Validates that a parameter value is a JSON object of custom headers that Web Fetch can send to the target site.
+  /// </summary>
+  /// <param name="paramName">The name of the parameter being validated.</param>
+  /// <param name="paramValue">The value to validate.</param>
+  /// <returns>ValidationResult indicating success or failure with error message.</returns>
+  private ValidationResult ValidateWebFetchHeaders(string paramName, string paramValue) {
+    var result = new ValidationResult();
+
+    if (string.IsNullOrWhiteSpace(paramValue) || TryParseWebFetchHeaders(paramValue, out _)) {
+      return result;
+    }
+
+    result.AddError($"Parameter '{paramName}' must be a JSON object with text, number or true/false values, for example {{\"Accept-Language\": \"fr-FR\"}}.");
+    return result;
+  }
+
+  /// <summary>
+  /// Parses custom headers for Web Fetch. Web Fetch fails the whole fetch on a non-string header value,
+  /// so numbers and true/false are converted to text, and null, arrays and objects are rejected.
+  /// </summary>
+  /// <param name="json">The headers as a JSON object string.</param>
+  /// <param name="headers">The headers with every value as a string, or null when parsing fails.</param>
+  /// <returns>True if the value is a JSON object with supported values, false otherwise.</returns>
+  private static bool TryParseWebFetchHeaders(string json, out JObject headers) {
+    headers = null;
+    JToken parsed;
+    try {
+      // DateParseHandling.None keeps date-like header values as the exact text the user entered.
+      parsed = JsonConvert.DeserializeObject<JToken>(json, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
+    }
+    catch (Newtonsoft.Json.JsonException) {
+      return false;
+    }
+
+    if (!(parsed is JObject headerObject)) {
+      return false;
+    }
+
+    var result = new JObject();
+    foreach (var property in headerObject.Properties()) {
+      switch (property.Value.Type) {
+        case JTokenType.String:
+          result[property.Name] = (string)property.Value;
+          break;
+        case JTokenType.Integer:
+        case JTokenType.Float:
+        case JTokenType.Boolean:
+          // JSON formatting gives "true" and invariant-culture numbers, unlike ToString().
+          result[property.Name] = property.Value.ToString(Newtonsoft.Json.Formatting.None);
+          break;
+        default:
+          return false;
+      }
+    }
+
+    headers = result;
+    return true;
+  }
+
+  /// <summary>
   /// Returns validation rules for each operation that requires query parameter validation.
   /// Maps operation IDs to their parameter validation rules.
   /// The dictionary is lazily built once per instance and cached.
@@ -899,16 +1122,81 @@ public class Script : ScriptBase {
   /// Creates a standardized HTTP 400 Bad Request response for validation errors.
   /// </summary>
   /// <param name="validation">The validation result containing error details.</param>
+  /// <param name="messagePrefix">Text before the list of errors in the message.</param>
   /// <returns>HttpResponseMessage with validation error details.</returns>
-  private HttpResponseMessage CreateValidationErrorResponse(ValidationResult validation) {
+  private HttpResponseMessage CreateValidationErrorResponse(ValidationResult validation, string messagePrefix = "Query parameter validation failed") {
     var errorResponse = new HttpResponseMessage(HttpStatusCode.BadRequest);
     var errorObject = new JObject {
       ["error"] = new JObject {
         ["type"] = "VALIDATION_ERROR",
-        ["message"] = $"Query parameter validation failed: {string.Join("; ", validation.Errors)}"
+        ["message"] = $"{messagePrefix}: {string.Join("; ", validation.Errors)}"
       }
     };
     errorResponse.Content = CreateJsonContent(errorObject.ToString(Newtonsoft.Json.Formatting.None));
+    return errorResponse;
+  }
+
+  /// <summary>
+  /// Creates an error response in the connector's error shape: {"error": {"type", "message"}}.
+  /// </summary>
+  /// <param name="statusCode">The HTTP status code of the response.</param>
+  /// <param name="type">The error type.</param>
+  /// <param name="message">The error message.</param>
+  /// <returns>HttpResponseMessage with the error details.</returns>
+  private HttpResponseMessage CreateErrorResponse(HttpStatusCode statusCode, string type, string message) {
+    var errorObject = new JObject {
+      ["error"] = new JObject {
+        ["type"] = type,
+        ["message"] = message
+      }
+    };
+    return new HttpResponseMessage(statusCode) {
+      Content = CreateJsonContent(errorObject.ToString(Newtonsoft.Json.Formatting.None))
+    };
+  }
+
+  /// <summary>
+  /// Converts a failed Web Fetch response into the connector's error shape, keeping the status code.
+  /// The Actor reports its own errors as {"error": str, "code": str}, the Standby gateway as
+  /// {"error": {"type": str, "message": str}}, and a gateway error page may not be JSON at all.
+  /// </summary>
+  /// <param name="response">The failed response from the Standby endpoint.</param>
+  /// <returns>HttpResponseMessage with the error details.</returns>
+  private async Task<HttpResponseMessage> CreateWebFetchErrorResponse(HttpResponseMessage response) {
+    var body = response.Content == null ? string.Empty : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+    var type = "WEB_FETCH_ERROR";
+    string detail = null;
+
+    try {
+      var parsed = JObject.Parse(body ?? string.Empty);
+      var error = parsed["error"];
+      if (error?.Type == JTokenType.String) {
+        detail = (string)error;
+        if (parsed["code"]?.Type == JTokenType.String) {
+          type = (string)parsed["code"];
+        }
+      }
+      else if (error is JObject gatewayError) {
+        if (gatewayError["type"]?.Type == JTokenType.String) {
+          type = (string)gatewayError["type"];
+        }
+        if (gatewayError["message"]?.Type == JTokenType.String) {
+          detail = (string)gatewayError["message"];
+        }
+      }
+    }
+    catch (JsonReaderException) {
+      // Not JSON, for example a gateway HTML page: report the status alone.
+    }
+
+    var status = (int)response.StatusCode;
+    var message = string.IsNullOrEmpty(detail)
+      ? $"Web Fetch failed with status {status}"
+      : $"Web Fetch failed with status {status}: {detail}";
+
+    var errorResponse = CreateErrorResponse(response.StatusCode, type, message);
+    // Keep the rate-limit hint so retries honour it.
+    errorResponse.Headers.RetryAfter = response.Headers.RetryAfter;
     return errorResponse;
   }
 }
