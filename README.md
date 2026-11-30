@@ -128,9 +128,9 @@ Use the *Web Fetch* action to fetch a single web page and get its content direct
 - **Headers:** `x-apify-integration-platform: microsoft-power-automate`.
 - **Inputs:**
     - `URL`: The full URL of the page, including `http://` or `https://`.
-    - `Format` (optional): `Markdown` (default), `HTML`, `Plain text`, `Links`, or `Raw` (the original content, base64-encoded for binary files). Leave it empty to let Web Fetch pick from the content type.
+    - `Formats` (optional): One or more of `markdown`, `html`, `text`, `links`, or `raw` (the original content, base64-encoded for binary files), one item per format. Leave it empty to let Web Fetch pick from the content type: `markdown` for web pages and PDFs, `text` for other text, `raw` for binary files. A format that doesn't apply to the page comes back empty.
     - `Custom Headers (JSON)` (optional, advanced): HTTP headers for the target site as a JSON object, for example `{"Accept-Language": "fr-FR"}`. Values must be text, numbers, or true/false.
-- **Output:** The requested URL, fetch details (final URL, loaded time, HTTP status code, content length, content type), page metadata (title, description, author, keywords, language, Open Graph), and the content in the selected format.
+- **Output:** The requested URL, fetch details (final URL, loaded time, HTTP status code, content length, content type), page metadata (title, description, author, keywords, language, Open Graph), and the content in each selected format.
 
 **How it works:**
 

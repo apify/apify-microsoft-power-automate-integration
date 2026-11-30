@@ -39,7 +39,7 @@ To test the connector, you will need an Apify account. You can create one for fr
 | --- | --- |
 | **Run Actor** | Runs an Apify Actor with the specified input. You can select from recently used Actors or browse Apify Store. Optionally wait up to 60 seconds for the run to finish. Returns run metadata including status, dataset ID, and key-value store ID. |
 | **Run task** | Runs a pre-configured Actor task. Tasks store default input configurations so you can execute them without specifying input each time. Optionally override the default input with custom values. |
-| **Web Fetch** | Fetches a single web page with the Web Fetch Actor and returns its content in the response, as Markdown, HTML, plain text, links, or raw content. Optional custom headers are sent to the target site. Error pages such as 404 are returned as content, with the page's status in the **HTTP status code** output. |
+| **Web Fetch** | Fetches a single web page with the Web Fetch Actor and returns its content in the response, in one or more formats: Markdown, HTML, plain text, links, or raw content. Optional custom headers are sent to the target site. Error pages such as 404 are returned as content, with the page's status in the **HTTP status code** output. |
 | **Scrape single URL** (deprecated) | Replaced by **Web Fetch**. Existing flows keep working, but the action no longer appears in the action picker. It starts a Website Content Crawler run and returns the run metadata, not the page content. |
 | **Get dataset items** | Retrieves items from an Apify dataset. Datasets store structured results from Actor runs. Supports pagination with limit and offset parameters. The response schema is dynamically inferred from the dataset contents. |
 | **Get key-value store record** | Retrieves a record from an Apify key-value store by its key. Key-value stores hold files, configurations, and run state. The response schema is dynamically inferred from the record contents. |
@@ -73,7 +73,7 @@ To test the connector, you will need an Apify account. You can create one for fr
 
 1. Add the **Web Fetch** action.
 2. Enter the URL of the page.
-3. Select a format. Markdown is the default.
+3. Add one or more formats, or leave **Formats** empty to get Markdown for web pages.
 4. Use the page content from the action's output in the next steps.
 
 ## Known issues and limitations

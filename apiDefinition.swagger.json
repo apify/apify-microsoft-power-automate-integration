@@ -780,60 +780,45 @@
             "$ref": "#/parameters/IntegrationPlatformHeader"
           },
           {
-            "name": "url",
-            "in": "query",
+            "name": "body",
+            "in": "body",
             "required": true,
-            "type": "string",
-            "pattern": "^https?://[^\\s]+$",
-            "x-ms-summary": "URL",
-            "description": "Full URL of the page to fetch, including the http or https scheme."
-          },
-          {
-            "name": "formats",
-            "in": "query",
-            "required": false,
-            "type": "string",
-            "default": "markdown",
-            "x-ms-summary": "Format",
-            "description": "Format of the returned page content. Raw returns the original content, base64-encoded for binary files. When empty, Web Fetch picks the format from the content type.",
-            "enum": [
-              "markdown",
-              "html",
-              "text",
-              "links",
-              "raw"
-            ],
-            "x-ms-enum-values": [
-              {
-                "value": "markdown",
-                "displayName": "Markdown"
-              },
-              {
-                "value": "html",
-                "displayName": "HTML"
-              },
-              {
-                "value": "text",
-                "displayName": "Plain text"
-              },
-              {
-                "value": "links",
-                "displayName": "Links"
-              },
-              {
-                "value": "raw",
-                "displayName": "Raw"
+            "description": "Page to fetch and the formats to return.",
+            "schema": {
+              "type": "object",
+              "required": [
+                "url"
+              ],
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "pattern": "^https?://[^\\s]+$",
+                  "x-ms-summary": "URL",
+                  "description": "Full URL of the page to fetch, including the http or https scheme."
+                },
+                "formats": {
+                  "type": "array",
+                  "x-ms-summary": "Formats",
+                  "description": "Formats of the returned page content, one item per format. Raw returns the original content, base64-encoded for binary files. When empty, Web Fetch picks the format from the content type.",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "markdown",
+                      "html",
+                      "text",
+                      "links",
+                      "raw"
+                    ]
+                  }
+                },
+                "headers": {
+                  "type": "string",
+                  "x-ms-visibility": "advanced",
+                  "x-ms-summary": "Custom Headers (JSON)",
+                  "description": "HTTP headers sent to the target site, as a JSON object with text values. They are not used to sign in to Apify."
+                }
               }
-            ]
-          },
-          {
-            "name": "headers",
-            "in": "query",
-            "required": false,
-            "type": "string",
-            "x-ms-visibility": "advanced",
-            "x-ms-summary": "Custom Headers (JSON)",
-            "description": "HTTP headers sent to the target site, as a JSON object with text values. They are not used to sign in to Apify."
+            }
           }
         ],
         "responses": {

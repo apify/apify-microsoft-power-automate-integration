@@ -169,40 +169,38 @@ public class Script : ScriptBase {
 
   /// <summary>
   /// Handles the WebFetch operation by sending a single page request to the Web Fetch Actor's Standby endpoint.
-  /// Builds the request body from the url, formats and headers query parameters and returns the page content.
+  /// Validates the url, formats and headers from the request body, rebuilds the body in the shape
+  /// Web Fetch expects, and returns the page content.
   /// </summary>
   /// <returns>
   /// An <see cref="HttpResponseMessage"/> with the Web Fetch response envelope, or an error in the connector's error shape.
   /// </returns>
   private async Task<HttpResponseMessage> HandleWebFetch() {
     var request = Context.Request;
-    var queryParams = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query);
 
-    var validation = ValidateQueryParameters(OP_WEB_FETCH_ID, queryParams);
+    JObject input = null;
+    var rawInput = request.Content == null ? null : await request.Content.ReadAsStringAsync().ConfigureAwait(false);
+    if (!string.IsNullOrWhiteSpace(rawInput)) {
+      try {
+        // DateParseHandling.None keeps date-like values as the exact text the user entered.
+        input = JsonConvert.DeserializeObject<JToken>(rawInput, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None }) as JObject;
+      }
+      catch (Newtonsoft.Json.JsonException) {
+        // Reported below as an invalid body.
+      }
+      if (input == null) {
+        var invalidBody = new ValidationResult();
+        invalidBody.AddError("The request body must be a JSON object.");
+        return CreateValidationErrorResponse(invalidBody, "Input validation failed");
+      }
+    }
+
+    var validation = BuildWebFetchBody(input ?? new JObject(), out var body);
     if (!validation.IsValid) {
-      return CreateValidationErrorResponse(validation);
-    }
-
-    var url = queryParams["url"];
-    if (string.IsNullOrEmpty(url)) {
-      var errorResponse = new HttpResponseMessage(HttpStatusCode.BadRequest);
-      errorResponse.Content = CreateJsonContent("Missing required parameter: url");
-      return errorResponse;
-    }
-
-    var body = new JObject { ["url"] = url };
-    // Without formats, Web Fetch picks one from the content type.
-    var format = queryParams["formats"];
-    if (!string.IsNullOrWhiteSpace(format)) {
-      body["formats"] = new JArray(format.Trim().ToLowerInvariant());
-    }
-    var headersJson = queryParams["headers"];
-    if (!string.IsNullOrWhiteSpace(headersJson) && TryParseWebFetchHeaders(headersJson, out var headers) && headers.Count > 0) {
-      body["headers"] = headers;
+      return CreateValidationErrorResponse(validation, "Input validation failed");
     }
 
     request.Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
-    // Replacing the whole URI also drops the query string, which carries the target site's custom headers.
     request.RequestUri = new Uri(WEB_FETCH_ENDPOINT);
 
     // Every call is billed, so send exactly once. Unlike the other handlers there is no passthrough
@@ -906,20 +904,99 @@ public class Script : ScriptBase {
   }
 
   /// <summary>
-  /// Validates that a parameter value is one of the formats Web Fetch accepts. Blank values are valid,
-  /// because Web Fetch then picks the format from the content type.
+  /// Validates the Web Fetch input and builds the request body Web Fetch expects: url, plus formats and
+  /// headers when set.
   /// </summary>
-  /// <param name="paramName">The name of the parameter being validated.</param>
-  /// <param name="paramValue">The value to validate.</param>
-  /// <returns>ValidationResult indicating success or failure with error message.</returns>
-  private ValidationResult ValidateWebFetchFormat(string paramName, string paramValue) {
+  /// <param name="input">The action's input from the request body.</param>
+  /// <param name="body">The body to send to Web Fetch, or null when validation fails.</param>
+  /// <returns>ValidationResult containing all validation errors, if any.</returns>
+  private ValidationResult BuildWebFetchBody(JObject input, out JObject body) {
+    body = null;
     var result = new ValidationResult();
 
-    if (string.IsNullOrWhiteSpace(paramValue) || WebFetchFormats.Contains(paramValue.Trim().ToLowerInvariant())) {
+    var urlToken = input["url"];
+    var url = urlToken != null && urlToken.Type == JTokenType.String ? ((string)urlToken).Trim() : null;
+    if (string.IsNullOrEmpty(url)) {
+      result.AddError("Parameter 'url' is required.");
+    }
+    else {
+      result.Errors.AddRange(ValidateUrl("url", url).Errors);
+    }
+
+    var formats = new List<string>();
+    result.Errors.AddRange(ReadWebFetchFormats(input["formats"], formats).Errors);
+
+    JObject headers = null;
+    var headersToken = input["headers"];
+    // The headers field is JSON text; an object from an expression is accepted too.
+    var headersJson = headersToken == null || headersToken.Type == JTokenType.Null ? null
+      : headersToken.Type == JTokenType.String ? (string)headersToken
+      : headersToken.ToString(Newtonsoft.Json.Formatting.None);
+    if (!string.IsNullOrWhiteSpace(headersJson)) {
+      result.Errors.AddRange(ValidateWebFetchHeaders("headers", headersJson).Errors);
+      TryParseWebFetchHeaders(headersJson, out headers);
+    }
+
+    if (result.Errors.Count > 0) {
+      result.IsValid = false;
       return result;
     }
 
-    result.AddError($"Parameter '{paramName}' must be one of: {string.Join(", ", WebFetchFormats)}.");
+    body = new JObject { ["url"] = url };
+    // Without formats, Web Fetch picks one from the content type.
+    if (formats.Count > 0) {
+      body["formats"] = new JArray(formats);
+    }
+    if (headers != null && headers.Count > 0) {
+      body["headers"] = headers;
+    }
+    return result;
+  }
+
+  /// <summary>
+  /// Reads the requested Web Fetch formats. Accepts a list, or text with one format or several separated by
+  /// commas (for example from an expression). Blank items are skipped and duplicates are removed.
+  /// </summary>
+  /// <param name="token">The formats value from the input, or null when not set.</param>
+  /// <param name="formats">Receives the lowercase formats in the order given.</param>
+  /// <returns>ValidationResult indicating success or failure with error message.</returns>
+  private static ValidationResult ReadWebFetchFormats(JToken token, List<string> formats) {
+    var result = new ValidationResult();
+    if (token == null || token.Type == JTokenType.Null) {
+      return result;
+    }
+
+    IEnumerable<JToken> items;
+    if (token.Type == JTokenType.String) {
+      items = ((string)token).Split(',').Select(item => (JToken)item);
+    }
+    else if (token is JArray array) {
+      items = array;
+    }
+    else {
+      result.AddError("Parameter 'formats' must be a list of formats.");
+      return result;
+    }
+
+    foreach (var item in items) {
+      if (item.Type == JTokenType.Null) {
+        continue;
+      }
+      if (item.Type != JTokenType.String) {
+        result.AddError("Parameter 'formats' must contain only text values.");
+        continue;
+      }
+      var format = ((string)item).Trim().ToLowerInvariant();
+      if (format.Length == 0 || formats.Contains(format)) {
+        continue;
+      }
+      if (WebFetchFormats.Contains(format)) {
+        formats.Add(format);
+      }
+      else {
+        result.AddError($"Parameter 'formats' contains unknown format '{format}'. Valid formats: {string.Join(", ", WebFetchFormats)}.");
+      }
+    }
     return result;
   }
 
@@ -1004,11 +1081,6 @@ public class Script : ScriptBase {
       [OP_SCRAPE_SINGLE_URL_ID] = new Dictionary<string, ParameterValidator> {
         ["url"] = ValidateUrl
       },
-      [OP_WEB_FETCH_ID] = new Dictionary<string, ParameterValidator> {
-        ["url"] = ValidateUrl,
-        ["formats"] = ValidateWebFetchFormat,
-        ["headers"] = ValidateWebFetchHeaders
-      },
       [OP_GET_DATASET_ITEMS_ID] = new Dictionary<string, ParameterValidator> {
         ["limit"] = ValidateNonNegativeInteger,
         ["offset"] = ValidateNonNegativeInteger
@@ -1050,13 +1122,14 @@ public class Script : ScriptBase {
   /// Creates a standardized HTTP 400 Bad Request response for validation errors.
   /// </summary>
   /// <param name="validation">The validation result containing error details.</param>
+  /// <param name="messagePrefix">Text before the list of errors in the message.</param>
   /// <returns>HttpResponseMessage with validation error details.</returns>
-  private HttpResponseMessage CreateValidationErrorResponse(ValidationResult validation) {
+  private HttpResponseMessage CreateValidationErrorResponse(ValidationResult validation, string messagePrefix = "Query parameter validation failed") {
     var errorResponse = new HttpResponseMessage(HttpStatusCode.BadRequest);
     var errorObject = new JObject {
       ["error"] = new JObject {
         ["type"] = "VALIDATION_ERROR",
-        ["message"] = $"Query parameter validation failed: {string.Join("; ", validation.Errors)}"
+        ["message"] = $"{messagePrefix}: {string.Join("; ", validation.Errors)}"
       }
     };
     errorResponse.Content = CreateJsonContent(errorObject.ToString(Newtonsoft.Json.Formatting.None));
