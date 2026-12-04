@@ -128,7 +128,7 @@ Use the *Web Fetch* action to fetch a single web page and get its content direct
 - **Headers:** `x-apify-integration-platform: microsoft-power-automate`.
 - **Inputs:**
     - `URL`: The full URL of the page, including `http://` or `https://`.
-    - `Formats` (optional): One or more of `markdown`, `html`, `text`, `links`, or `raw` (the original content, base64-encoded for binary files), one item per format. Leave it empty to let Web Fetch pick from the content type: `markdown` for web pages and PDFs, `text` for other text, `raw` for binary files. A format that doesn't apply to the page comes back empty.
+    - `Formats` (optional): One or more of *Markdown*, *HTML*, *Plain text*, *Links*, or *Raw* (the original content, base64-encoded for binary files), one item per format. Leave it empty to let Web Fetch pick from the content type: Markdown for web pages and PDFs, plain text for other text, raw for binary files. A format that doesn't apply to the page comes back empty.
     - `Custom Headers (JSON)` (optional, advanced): HTTP headers for the target site as a JSON object, for example `{"Accept-Language": "fr-FR"}`. Values must be text, numbers, or true/false.
 - **Output:** The requested URL, fetch details (final URL, loaded time, HTTP status code, content length, content type), page metadata (title, description, author, keywords, language, Open Graph), and the content in each selected format.
 
@@ -137,6 +137,7 @@ Use the *Web Fetch* action to fetch a single web page and get its content direct
 - The connector sends one `POST https://web-fetch.apify.actor/` request to the Web Fetch Actor's Standby endpoint, with `url`, `formats`, and `headers` in the body.
 - Error pages from the target site, such as 404, are returned as content. Check the *HTTP status code* output.
 - If Web Fetch itself fails, the action fails with `Web Fetch failed with status N` and the reason.
+- If the target site can't be reached, for example because the domain doesn't exist, the action fails with status 424 and `UPSTREAM_FETCH_ERROR`. Web Fetch has already retried by then, so Power Automate doesn't retry it.
 
 **Tips:**
 
