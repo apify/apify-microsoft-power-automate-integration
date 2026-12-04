@@ -84,8 +84,9 @@ Don't "fix" them against the Apify API reference:
   endpoint, not the Apify API. It sends exactly once, with no passthrough fallback, because every call
   is billed. A target site's 4xx/5xx comes back as 200 with `fetch.httpStatusCode` set. Errors from the
   Actor (`code`, for example `UPSTREAM_FETCH_ERROR` or `UNSUPPORTED_CONTENT_TYPE`) are passed on with
-  their status as `error.type`. Power Automate retries 5xx by default; the Actor's Store README says
-  failed requests aren't charged.
+  their status as `error.type`, except that `UPSTREAM_FETCH_ERROR` comes back as 424 instead of 502:
+  the Actor has already retried, and Power Automate's default retry policy repeated the 502 for about
+  12 minutes. Other 5xx errors are still retried.
 - `/webhooks/task` and `/webhooks/task/{webhookId}` → `/webhooks` and `/webhooks/{webhookId}`.
   They exist only so the task trigger gets its own operation next to `POST /webhooks`.
 

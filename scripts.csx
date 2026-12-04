@@ -1189,12 +1189,20 @@ public class Script : ScriptBase {
       // Not JSON, for example a gateway HTML page: report the status alone.
     }
 
-    var status = (int)response.StatusCode;
+    var statusCode = response.StatusCode;
+    // The Actor has already retried before it reports UPSTREAM_FETCH_ERROR (DNS failure, refused or blocked
+    // connection). As a 502, Power Automate's default retry policy repeats it for over 10 minutes, so return
+    // 424 Failed Dependency, which Power Automate doesn't retry.
+    if (type == "UPSTREAM_FETCH_ERROR" && (int)statusCode >= 500) {
+      statusCode = (HttpStatusCode)424;
+    }
+
+    var status = (int)statusCode;
     var message = string.IsNullOrEmpty(detail)
       ? $"Web Fetch failed with status {status}"
       : $"Web Fetch failed with status {status}: {detail}";
 
-    var errorResponse = CreateErrorResponse(response.StatusCode, type, message);
+    var errorResponse = CreateErrorResponse(statusCode, type, message);
     // Keep the rate-limit hint so retries honour it.
     errorResponse.Headers.RetryAfter = response.Headers.RetryAfter;
     return errorResponse;
