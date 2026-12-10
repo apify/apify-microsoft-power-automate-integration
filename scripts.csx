@@ -700,9 +700,15 @@ public class Script : ScriptBase {
 
   /// <summary>
   /// Handles webhook deletion by forwarding the delete request to the Apify API.
+  /// A 404 means the webhook is already gone (for example, deleted in Apify Console), so it's
+  /// returned as 204 to let Power Automate finish turning off or deleting the flow.
   /// </summary>
   private async Task<HttpResponseMessage> HandleDeleteWebhook() {
-    return await Context.SendAsync(Context.Request, CancellationToken).ConfigureAwait(false);
+    var response = await Context.SendAsync(Context.Request, CancellationToken).ConfigureAwait(false);
+    if (response.StatusCode == HttpStatusCode.NotFound) {
+      return new HttpResponseMessage(HttpStatusCode.NoContent);
+    }
+    return response;
   }
 
   /// <summary>
@@ -772,7 +778,7 @@ public class Script : ScriptBase {
 
   /// <summary>
   /// Handles task webhook deletion by routing to standard webhooks endpoint.
-  /// Routes /webhooks/task/ to /webhooks/ and converts 204 to 200.
+  /// Routes /webhooks/task/ to /webhooks/ and treats 404 as success, like HandleDeleteWebhook.
   /// </summary>
   private async Task<HttpResponseMessage> HandleDeleteTaskWebhook() {
     ModifyRequestPath("/webhooks/task/", "/webhooks/");
