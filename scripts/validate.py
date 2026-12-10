@@ -594,9 +594,12 @@ def check_submission_package(swagger: dict, props: dict) -> None:
 
         # Cross-check: exported openapi inside each solution must match the local source.
         # If it doesn't, the developer edited source but forgot to re-push + re-export.
+        # Paths are compared in full: Power Platform rewrites securityDefinitions on export, but
+        # leaves paths as pushed, so any difference there means the export is stale.
         src_title = swagger.get("info", {}).get("title", "")
         src_host = swagger.get("host", "")
-        src_paths = len(swagger.get("paths", {}))
+        src_path_map = swagger.get("paths", {})
+        src_paths = len(src_path_map)
         for sol_name, sol_dir in solutions.items():
             exp_files = list((sol_dir / "Connector").glob("*_openapidefinition.json"))
             if not exp_files:
@@ -608,11 +611,18 @@ def check_submission_package(swagger: dict, props: dict) -> None:
                 continue
             exp_title = exp.get("info", {}).get("title", "")
             exp_host = exp.get("host", "")
-            exp_paths = len(exp.get("paths", {}))
-            if (src_title, src_host, src_paths) == (exp_title, exp_host, exp_paths):
+            exp_path_map = exp.get("paths", {})
+            exp_paths = len(exp_path_map)
+            changed = sorted(p for p in set(src_path_map) | set(exp_path_map)
+                             if src_path_map.get(p) != exp_path_map.get(p))
+            if (src_title, src_host) == (exp_title, exp_host) and not changed:
                 ok("sync",
                    f"{sol_name} openapi matches local source "
                    f"(title='{exp_title}' host='{exp_host}' paths={exp_paths})")
+            elif (src_title, src_host, src_paths) == (exp_title, exp_host, exp_paths):
+                fail("sync",
+                     f"{sol_name} openapi is stale: {len(changed)} path(s) differ from local "
+                     f"source ({', '.join(changed)}). Re-push with paconn update and re-export.")
             else:
                 fail("sync",
                      f"{sol_name} openapi is stale. "
@@ -637,6 +647,25 @@ def check_submission_package(swagger: dict, props: dict) -> None:
                 fail("sync",
                      f"{sol_name} policytemplateinstances is stale vs local apiProperties. "
                      "Re-push and re-export so the manifest matches.")
+
+        # Cross-check: exported custom code must match local scripts.csx (line endings ignored).
+        if SCRIPT.exists():
+            src_script = normalize_script(SCRIPT.read_bytes())
+            for sol_name, sol_dir in solutions.items():
+                exp_files = list((sol_dir / "Connector").glob("*_customcodeblobcontent.csx"))
+                if not exp_files:
+                    continue
+                if normalize_script(exp_files[0].read_bytes()) == src_script:
+                    ok("sync", f"{sol_name} custom code matches local scripts.csx")
+                else:
+                    fail("sync",
+                         f"{sol_name} custom code differs from local scripts.csx. "
+                         "Re-push with paconn update (including --script) and re-export.")
+
+
+def normalize_script(data: bytes) -> str:
+    text = data.decode("utf-8-sig", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n").rstrip()
 
 
 def check_solution(name: str, sol_dir: Path) -> None:

@@ -19,8 +19,10 @@ submitted to Microsoft Partner Center for certification (Apify is a verified pub
   `CONTRIBUTING.md` has the full paconn setup, deploy cycle, packaging steps and policy-code history.
 
 User-facing surface (`x-ms-visibility: important`): actions Run Actor, Run Task, Get Dataset Items,
-Get Key-Value Store Record, Scrape Single URL; triggers Actor run finished, Actor task finished.
+Get Key-Value Store Record, Web Fetch; triggers Actor run finished, Actor task finished.
 Everything else (dropdown lists, schema helpers, webhook deletes, `GetUserInfo`) is `internal`.
+Scrape Single URL (`ScrapeSingleUrl`) is deprecated: Web Fetch replaces it, and it stays as an
+`internal` operation only so existing flows keep working. Don't remove it or its `case`.
 `GetUserInfo` (`/users/me`) is also the connection test (`x-ms-capabilities.testConnection`).
 
 ## Commands
@@ -29,11 +31,13 @@ Everything else (dropdown lists, schema helpers, webhook deletes, `GetUserInfo`)
 python3 scripts/validate.py                              # offline cert checks; what CI runs
 paconn validate --api-def apiDefinition.swagger.json     # Microsoft's cert Swagger Validator
 paconn update -e <ENV_ID> --api-prop apiProperties.json --api-def apiDefinition.swagger.json --script scripts.csx
+python3 scripts/build_package.py --connector-solution <export.zip> --flow-solution <export.zip>  # build + validate ConnectorPackage.zip
 ```
 
 - `scripts/validate.py` is Python 3.9+, stdlib only; it checks file presence, the `5000.x` policy
   codes it can verify offline (icon, title, descriptions, responses, Swagger structure, HTTPS, OAuth
-  placeholders) and, if present, `ConnectorPackage/ConnectorPackage.zip`. That zip is git-ignored
+  placeholders) and, if present, `ConnectorPackage/ConnectorPackage.zip`, including whether the
+  exported Swagger paths, policy and custom code still match the repo. That zip is git-ignored
   (`*.zip`), so CI always skips the package checks — a green run never validates the package.
 - CI (`.github/workflows/validate.yml`) runs only the validator, on push, with Python 3.11.
   Nothing compiles or tests `scripts.csx` locally or in CI; it is only exercised after
@@ -56,9 +60,11 @@ ID"**, so a new Swagger operation needs a `case` too, and renaming an operationI
 operationId) and forwards the request unchanged. Rules today: `waitForFinish` 0–60
 (`MAX_WAIT_FOR_FINISH`) and non-negative `timeout` for RunActor/RunTask, non-negative
 `limit`/`offset` for GetDatasetItems, `url` must be absolute http(s) with a dotted host or IP for
-ScrapeSingleUrl. Failures return 400 with `error.type = VALIDATION_ERROR`. Most custom handlers
-`catch` every exception and fall back to passthrough, so a bug in a rewrite usually surfaces as an
-odd upstream error, not a script error.
+ScrapeSingleUrl. WebFetch takes a JSON body instead, so `BuildWebFetchBody` validates it: the same
+`url` rule, `formats` from the enum (a list, or comma-separated text from an expression), and
+`headers` as a JSON object of text, number or true/false values. Failures return 400 with
+`error.type = VALIDATION_ERROR`. Most custom handlers `catch` every exception and fall back to
+passthrough, so a bug in a rewrite usually surfaces as an odd upstream error, not a script error.
 
 ### Virtual paths
 
@@ -74,6 +80,12 @@ Don't "fix" them against the Apify API reference:
 - `/scrape-single-url` → `POST /v2/acts/apify~website-content-crawler/runs` with a fixed one-page
   input body built from `url` and `crawler_type`. It is virtual because a path under
   `/acts/{actorId}/runs` collided with RunActor (`PartialDuplicateOperationPath`, a cert failure).
+- `/web-fetch` (`WebFetch`) → `POST https://web-fetch.apify.actor/`, the Web Fetch Actor's Standby
+  endpoint, not the Apify API. It sends exactly once, with no passthrough fallback, because every call
+  is billed. A target site's 4xx/5xx comes back as 200 with `fetch.httpStatusCode` set. Errors from the
+  Actor (`code`, for example `UPSTREAM_FETCH_ERROR` or `UNSUPPORTED_CONTENT_TYPE`) are passed on with
+  their status as `error.type`. Power Automate retries 5xx by default; the Actor's Store README says
+  failed requests aren't charged.
 - `/webhooks/task` and `/webhooks/task/{webhookId}` → `/webhooks` and `/webhooks/{webhookId}`.
   They exist only so the task trigger gets its own operation next to `POST /webhooks`.
 
