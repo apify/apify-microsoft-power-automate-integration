@@ -54,9 +54,9 @@ Use the *Actor run finished* trigger to automatically execute your Power Automat
 - **Authentication:** Use *Sign in with Apify* [OAuth 2.0] (scopes: `profile`, `full_api_access`).
 - **Headers:** `x-apify-integration-platform: microsoft-power-automate`.
 - **Inputs:**
-    - `Actor Scope`: Choose between *Recently used Actors* or *From store* (Apify store Actors).
-    - `Actor`: Dynamic dropdown populated with Actors based on the selected scope.
-    - `Trigger On`: Select which run statuses should trigger the flow (SUCCEEDED, FAILED, TIMED_OUT, ABORTED).
+    - `Select Actor from`: Choose *Recently used Actors* or *Apify Store Actors*.
+    - `Actor`: Dynamic dropdown populated with Actors from the selected source.
+    - `Trigger On Run Succeeded`, `Trigger On Run Failed`, `Trigger On Run Timed Out`, `Trigger On Run Aborted` (optional): Choose which run statuses start the flow. A status you leave empty counts as *Yes*.
 - **Output:** Webhook payload containing detailed information about the completed Actor run.
 
 **How it works:**
@@ -73,7 +73,7 @@ Use the *Actor task finished* trigger to automatically execute your Power Automa
 - **Headers:** `x-apify-integration-platform: microsoft-power-automate`.
 - **Inputs:**
     - `Task`: Dynamic dropdown populated with your Actor tasks.
-    - `Trigger On`: Select which run statuses should trigger the flow (SUCCEEDED, FAILED, TIMED_OUT, ABORTED).
+    - `Trigger On Run Succeeded`, `Trigger On Run Failed`, `Trigger On Run Timed Out`, `Trigger On Run Aborted` (optional): Choose which run statuses start the flow. A status you leave empty counts as *Yes*.
 - **Output:** Webhook payload containing detailed information about the completed task run.
 
 **How it works:**
@@ -113,7 +113,7 @@ Retrieve a record's content from a selected key-value store.
 - **Headers:** `x-apify-integration-platform: microsoft-power-automate`.
 - **Inputs:**
     - `Store` (`storeId`, required): Dynamic dropdown listing your stores.
-    - `Record Key` (`recordKey`, required): Dependent dropdown listing keys for the selected store.
+    - `Key` (`recordKey`, required): Dependent dropdown listing keys for the selected store.
 - **Output:**
     - Body: Raw record content (handled as binary; text and JSON are shown accordingly by Power Automate).
     - Header: `Content-Type` is exposed as an output value.
@@ -128,7 +128,7 @@ Use the *Web Fetch* action to fetch a single web page and get its content direct
 - **Headers:** `x-apify-integration-platform: microsoft-power-automate`.
 - **Inputs:**
     - `URL`: The full URL of the page, including `http://` or `https://`.
-    - `Formats` (optional): One or more of `markdown`, `html`, `text`, `links`, or `raw` (the original content, base64-encoded for binary files), one item per format. Leave it empty to let Web Fetch pick from the content type: `markdown` for web pages and PDFs, `text` for other text, `raw` for binary files. A format that doesn't apply to the page comes back empty.
+    - `Formats` (optional): One or more of *Markdown*, *HTML*, *Plain text*, *Links*, or *Raw* (the original content, base64-encoded for binary files), one item per format. Leave it empty to let Web Fetch pick from the content type: Markdown for web pages and PDFs, plain text for other text, raw for binary files. A format that doesn't apply to the page comes back empty.
     - `Custom Headers (JSON)` (optional, advanced): HTTP headers for the target site as a JSON object, for example `{"Accept-Language": "fr-FR"}`. Values must be text, numbers, or true/false.
 - **Output:** The requested URL, fetch details (final URL, loaded time, HTTP status code, content length, content type), page metadata (title, description, author, keywords, language, Open Graph), and the content in each selected format.
 
@@ -137,6 +137,8 @@ Use the *Web Fetch* action to fetch a single web page and get its content direct
 - The connector sends one `POST https://web-fetch.apify.actor/` request to the Web Fetch Actor's Standby endpoint, with `url`, `formats`, and `headers` in the body.
 - Error pages from the target site, such as 404, are returned as content. Check the *HTTP status code* output.
 - If Web Fetch itself fails, the action fails with `Web Fetch failed with status N` and the reason.
+- If the target site can't be reached, for example because the domain doesn't exist, the action fails with status 424 and `UPSTREAM_FETCH_ERROR`. Web Fetch has already retried by then, so Power Automate doesn't retry it.
+- If Web Fetch doesn't answer in time, the action fails with status 424 and `WEB_FETCH_TIMEOUT`. Power Automate doesn't retry it, because the page may already have been fetched and billed.
 
 **Tips:**
 
@@ -168,16 +170,16 @@ Use the *Run Actor* action to start an Apify Actor run.
 - **Authentication:** Use *Sign in with Apify* [OAuth 2.0] (scopes: `profile`, `full_api_access`).
 - **Headers:** `x-apify-integration-platform: microsoft-power-automate`.
 - **Inputs:**
-    - `Actor Scope`: Choose *Recently used Actors* or *From store*.
+    - `Select Actor from`: Choose *Recently used Actors* or *Apify Store Actors*.
         - If *Recently used Actors*: pick from `Actor` populated by your account Actors.
-        - If *From store*: pick from `Actor` populated by Apify Store (limit 1,000).
-    - `Input Body`: Provide JSON for the Actor input.
+        - If *Apify Store Actors*: pick from `Actor` populated by Apify Store (limit 1,000).
+    - `Input Body (JSON)`: Provide JSON for the Actor input.
     - `Build` (optional): Specific build tag or id.
-    - `Timeout` (optional): Timeout in seconds.
-    - `Memory` (optional): Memory in MB (128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768).
-    - `Wait for Finish` (optional): Wait time in seconds (max 60). Set 0 to return immediately.
+    - `Timeout (seconds)` (optional): Run timeout.
+    - `Memory (MB)` (optional): Memory limit (128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768).
+    - `Wait for Finish (0-60 Seconds)` (optional): How long to wait for the run to finish. Set 0 to return immediately.
 
-The connector invokes `POST /v2/acts/{actorId}/runs` per Apify docs. The `actorId` path segment is chosen automatically based on your `actorScope` selection.
+The connector invokes `POST /v2/acts/{actorId}/runs` per Apify docs. The `actorId` path segment is the Actor you pick in `Actor`.
 
 > **Note:** Available memory options depend on your Apify subscription plan. For more information, see your account limits.
 
@@ -189,11 +191,11 @@ Use the *Run task* action to start an Apify task run.
 - **Headers:** `x-apify-integration-platform: microsoft-power-automate`.
 - **Inputs:**
     - `Task`: Select the task from a dynamic dropdown of your available tasks.
-    - `Input Body` (optional): Provide a raw JSON object to override the task's default input.
-    - `Timeout` (optional): Timeout in seconds.
+    - `Input Override (JSON)` (optional): Provide a raw JSON object to override the task's default input.
+    - `Timeout (seconds)` (optional): Run timeout.
     - `Build` (optional): Specific build tag or id.
-    - `Memory` (optional): Memory in MB (128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768).
-    - `Wait for Finish` (optional): Wait time in seconds (max 60). If empty or 0, the call is asynchronous.
+    - `Memory (MB)` (optional): Memory limit (128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768).
+    - `Wait for Finish (0-60 Seconds)` (optional): How long to wait for the run to finish. If empty or 0, the call is asynchronous.
 
 The connector invokes `POST /v2/actor-tasks/{taskId}/runs` per Apify docs. The `taskId` path segment is selected directly from the dropdown.
 

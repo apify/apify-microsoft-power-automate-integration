@@ -798,8 +798,9 @@
                 },
                 "formats": {
                   "type": "array",
+                  "x-ms-visibility": "important",
                   "x-ms-summary": "Formats",
-                  "description": "Formats of the returned page content, one item per format. Raw returns the original content, base64-encoded for binary files. When empty, Web Fetch picks the format from the content type.",
+                  "description": "Leave empty to pick the format from the content type: Markdown for web pages and PDFs.",
                   "items": {
                     "type": "string",
                     "enum": [
@@ -808,6 +809,28 @@
                       "text",
                       "links",
                       "raw"
+                    ],
+                    "x-ms-enum-values": [
+                      {
+                        "value": "markdown",
+                        "displayName": "Markdown"
+                      },
+                      {
+                        "value": "html",
+                        "displayName": "HTML"
+                      },
+                      {
+                        "value": "text",
+                        "displayName": "Plain text"
+                      },
+                      {
+                        "value": "links",
+                        "displayName": "Links"
+                      },
+                      {
+                        "value": "raw",
+                        "displayName": "Raw"
+                      }
                     ]
                   }
                 },

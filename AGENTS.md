@@ -63,8 +63,9 @@ operationId) and forwards the request unchanged. Rules today: `waitForFinish` 0�
 ScrapeSingleUrl. WebFetch takes a JSON body instead, so `BuildWebFetchBody` validates it: the same
 `url` rule, `formats` from the enum (a list, or comma-separated text from an expression), and
 `headers` as a JSON object of text, number or true/false values. Failures return 400 with
-`error.type = VALIDATION_ERROR`. Most custom handlers `catch` every exception and fall back to
-passthrough, so a bug in a rewrite usually surfaces as an odd upstream error, not a script error.
+`error.type = VALIDATION_ERROR`. Custom handlers send each request once and don't catch exceptions
+to resend it: a resend could start a second paid run, and after a rewrite it hit the wrong path.
+Only Web Fetch turns transport failures into its own 502/504 errors.
 
 ### Virtual paths
 
@@ -74,18 +75,23 @@ Don't "fix" them against the Apify API reference:
 - `/actors/dropdown` (`ListActorsDropdown`) → `/v2/store` when `actorScope=StoreActors`, else
   `/v2/acts` (`DetermineApiPath`); `actorScope` is stripped.
 - `/datasets/{datasetId}/itemsSchemaHelper` → `/items`; `.../records/{recordKey}/schemaHelper` →
-  the record itself. Both fetch real data and infer a Swagger schema from the first item
-  (`InferOpenApiSchemaFromSample`); the dataset one wraps it as `type: array`. These back the
+  the record itself. Both fetch real data and infer a Swagger schema from it
+  (`InferOpenApiSchemaFromSample`): the dataset one from the first item, wrapped as `type: array`
+  (an empty dataset gives an array of permissive objects), the record one from the whole record.
+  A `null` field or an empty array's items get a schema with no type. These back the
   `x-ms-dynamic-schema` of Get Dataset Items and Get Key-Value Store Record.
 - `/scrape-single-url` → `POST /v2/acts/apify~website-content-crawler/runs` with a fixed one-page
   input body built from `url` and `crawler_type`. It is virtual because a path under
   `/acts/{actorId}/runs` collided with RunActor (`PartialDuplicateOperationPath`, a cert failure).
 - `/web-fetch` (`WebFetch`) → `POST https://web-fetch.apify.actor/`, the Web Fetch Actor's Standby
-  endpoint, not the Apify API. It sends exactly once, with no passthrough fallback, because every call
-  is billed. A target site's 4xx/5xx comes back as 200 with `fetch.httpStatusCode` set. Errors from the
-  Actor (`code`, for example `UPSTREAM_FETCH_ERROR` or `UNSUPPORTED_CONTENT_TYPE`) are passed on with
-  their status as `error.type`. Power Automate retries 5xx by default; the Actor's Store README says
-  failed requests aren't charged.
+  endpoint, not the Apify API. It sends exactly once because every call is billed. A target site's
+  4xx/5xx comes back as 200 with `fetch.httpStatusCode` set. Errors from the Actor (`code`, for
+  example `UPSTREAM_FETCH_ERROR` or `UNSUPPORTED_CONTENT_TYPE`) are passed on with their status as
+  `error.type`, except that `UPSTREAM_FETCH_ERROR` comes back as 424 instead of 502: the Actor has
+  already retried, and Power Automate's default retry policy repeated the 502 for about 12 minutes.
+  Other 5xx errors are still retried. If the call itself times out, the script returns 424
+  `WEB_FETCH_TIMEOUT`, because the page may already be billed; if it can't connect, it returns 502
+  `WEB_FETCH_UNREACHABLE`, which Power Automate retries.
 - `/webhooks/task` and `/webhooks/task/{webhookId}` → `/webhooks` and `/webhooks/{webhookId}`.
   They exist only so the task trigger gets its own operation next to `POST /webhooks`.
 
