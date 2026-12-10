@@ -199,12 +199,14 @@ public class Script : ScriptBase {
     request.RequestUri = new Uri(WEB_FETCH_ENDPOINT);
 
     // Every call is billed, so send exactly once and turn transport failures into errors instead of retrying.
+    // A timeout returns 424, not 504: the page may already be fetched and billed, and Power Automate's default
+    // retry policy repeats 5xx. A connection failure stays 502, so it's retried: the request didn't get through.
     HttpResponseMessage response;
     try {
       response = await Context.SendAsync(request, CancellationToken).ConfigureAwait(false);
     }
     catch (OperationCanceledException) {
-      return CreateErrorResponse(HttpStatusCode.GatewayTimeout, "WEB_FETCH_TIMEOUT",
+      return CreateErrorResponse((HttpStatusCode)424, "WEB_FETCH_TIMEOUT",
         "Web Fetch did not answer in time. The page may still have been fetched and billed.");
     }
     catch (HttpRequestException ex) {

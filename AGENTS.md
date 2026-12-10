@@ -84,11 +84,14 @@ Don't "fix" them against the Apify API reference:
   input body built from `url` and `crawler_type`. It is virtual because a path under
   `/acts/{actorId}/runs` collided with RunActor (`PartialDuplicateOperationPath`, a cert failure).
 - `/web-fetch` (`WebFetch`) → `POST https://web-fetch.apify.actor/`, the Web Fetch Actor's Standby
-  endpoint, not the Apify API. It sends exactly once because every call is billed. A target site's 4xx/5xx comes back as 200 with `fetch.httpStatusCode` set. Errors from the
-  Actor (`code`, for example `UPSTREAM_FETCH_ERROR` or `UNSUPPORTED_CONTENT_TYPE`) are passed on with
-  their status as `error.type`, except that `UPSTREAM_FETCH_ERROR` comes back as 424 instead of 502:
-  the Actor has already retried, and Power Automate's default retry policy repeated the 502 for about
-  12 minutes. Other 5xx errors are still retried.
+  endpoint, not the Apify API. It sends exactly once because every call is billed. A target site's
+  4xx/5xx comes back as 200 with `fetch.httpStatusCode` set. Errors from the Actor (`code`, for
+  example `UPSTREAM_FETCH_ERROR` or `UNSUPPORTED_CONTENT_TYPE`) are passed on with their status as
+  `error.type`, except that `UPSTREAM_FETCH_ERROR` comes back as 424 instead of 502: the Actor has
+  already retried, and Power Automate's default retry policy repeated the 502 for about 12 minutes.
+  Other 5xx errors are still retried. If the call itself times out, the script returns 424
+  `WEB_FETCH_TIMEOUT`, because the page may already be billed; if it can't connect, it returns 502
+  `WEB_FETCH_UNREACHABLE`, which Power Automate retries.
 - `/webhooks/task` and `/webhooks/task/{webhookId}` → `/webhooks` and `/webhooks/{webhookId}`.
   They exist only so the task trigger gets its own operation next to `POST /webhooks`.
 

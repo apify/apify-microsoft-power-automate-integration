@@ -138,6 +138,7 @@ Use the *Web Fetch* action to fetch a single web page and get its content direct
 - Error pages from the target site, such as 404, are returned as content. Check the *HTTP status code* output.
 - If Web Fetch itself fails, the action fails with `Web Fetch failed with status N` and the reason.
 - If the target site can't be reached, for example because the domain doesn't exist, the action fails with status 424 and `UPSTREAM_FETCH_ERROR`. Web Fetch has already retried by then, so Power Automate doesn't retry it.
+- If Web Fetch doesn't answer in time, the action fails with status 424 and `WEB_FETCH_TIMEOUT`. Power Automate doesn't retry it, because the page may already have been fetched and billed.
 
 **Tips:**
 
