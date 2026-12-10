@@ -205,7 +205,7 @@ In [make.powerautomate.com](https://make.powerautomate.com/) → Solutions → *
 
 1. **Validate locally** - `paconn validate --api-def apiDefinition.swagger.json` must report clean. Catches most cert blockers ([Swagger Validator rules](https://learn.microsoft.com/en-us/connectors/custom-connectors/certification-swagger-validator-rules)).
 2. **Push the connector** - `paconn update -e <ENV_ID> --api-prop apiProperties.json --api-def apiDefinition.swagger.json --script scripts.csx` (add `--icon icon.png` only if the icon changed). Use the published connector that the Partner Center offer is built on.
-3. **Smoke-test in Power Automate** - quick flow for each user-facing action (Run Actor, Scrape single URL, Get key-value store record, Actor run finished trigger + Delete actor webhook). The submission inherits whatever bugs the live connector has.
+3. **Smoke-test in Power Automate** - quick flow for each user-facing action (Run Actor, Web Fetch, Get key-value store record, Actor run finished trigger + Delete actor webhook). The submission inherits whatever bugs the live connector has.
 4. **Export both solutions** from Power Automate:
    1. In [make.powerautomate.com](https://make.powerautomate.com) → Solutions, open one of the two solutions you set up.
    2. Click **Export solution** in the toolbar. Power Automate prompts you to **Publish all customizations** first - do it, or the export ships stale data.
@@ -224,6 +224,13 @@ In [make.powerautomate.com](https://make.powerautomate.com/) → Solutions → *
    The script checks that both exports are readable solution zips and weren't swapped, copies them into `ConnectorPackage/PkgAssets/`, and builds `ConnectorPackage/ConnectorPackage.zip` with `intro.md` from the repo root. It then runs `scripts/validate.py`, which checks the package structure, that both exports are Unmanaged, and that their Swagger paths, policy and custom code match the repo, plus `ConnectorPackage/ConnectorPackageValidator.ps1` if PowerShell and the script are present. To rebuild from exports already in `PkgAssets/`, run it without arguments. It exits with an error if any check fails.
 6. **Upload to Azure blob storage** and generate a SAS URL (valid ≥15 days) - see the [Azure Storage prerequisite](#building-and-submitting-the-certification-package) above.
 7. **Submit via Partner Center** - [partner.microsoft.com/dashboard](https://partner.microsoft.com/dashboard) → Marketplace offers → Apify connector. On the **Packages** tab, paste the SAS URI. For updates, use **Resubmit** (don't create a new offer). See [Submit a connector for certification](https://learn.microsoft.com/en-us/connectors/custom-connectors/submit-for-certification). In the submission notes, summarize what changed and any previously-failed policy codes addressed.
+8. **Tag the submitted commit** with the connector solution's version, so every submission maps to the code it was built from. Read the version from the export:
+
+   ```bash
+   unzip -p ConnectorPackage/PkgAssets/ConnectorSolution.zip solution.xml | grep -o '<Version>[^<]*'
+   ```
+
+   Then in GitHub, go to **Actions** > **Release Partner Center submission** > **Run workflow**, and enter the version and the commit you built the package from. That commit must be on `main`. The workflow creates a GitHub release with generated notes and the tag `v<version>`, and fails if the tag already exists.
 
 ### After submission: the testing window
 
