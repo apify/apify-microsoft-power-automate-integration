@@ -65,7 +65,8 @@ ScrapeSingleUrl. WebFetch takes a JSON body instead, so `BuildWebFetchBody` vali
 `headers` as a JSON object of text, number or true/false values. Failures return 400 with
 `error.type = VALIDATION_ERROR`. Custom handlers send each request once and don't catch exceptions
 to resend it: a resend could start a second paid run, and after a rewrite it hit the wrong path.
-Only Web Fetch turns transport failures into its own 502/504 errors.
+Only Web Fetch turns transport failures into its own errors: 424 for a timeout, 502 for a
+connection failure.
 
 ### Virtual paths
 
