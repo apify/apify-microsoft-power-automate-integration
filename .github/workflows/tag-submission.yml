@@ -1,0 +1,74 @@
+name: Release Partner Center submission
+
+# Creates a GitHub release, and with it the tag v<version>, for a package submitted to Partner Center.
+# It runs manually because GitHub can't see Partner Center submissions, and the version is only in the
+# exported solution zip, which isn't committed.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Connector solution version of the submitted package, for example 1.0.0.9
+        required: true
+        type: string
+      ref:
+        description: Commit SHA or branch the package was built from (must be on main)
+        required: true
+        type: string
+        default: main
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: GitHub release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Verify running on main in the apify org
+        if: github.ref != 'refs/heads/main' || !startsWith(github.repository, 'apify/')
+        run: |
+          echo "::error title=Wrong branch or repository::Releases must run from main in an apify/ repository."
+          exit 1
+
+      - name: Validate inputs
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error title=Invalid version::Version must look like 1.0.0.9, got '$VERSION'"
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" > /dev/null 2>&1; then
+            echo "::error title=Tag exists::Tag v$VERSION already exists"
+            exit 1
+          fi
+          if ! sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha); then
+            echo "::error title=Unknown ref::'$REF' is not a commit or branch in this repository"
+            exit 1
+          fi
+          # The release should point at code that went through main, not at an unmerged branch.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$sha" --jq .status)
+          if [ "$status" != "identical" ] && [ "$status" != "behind" ]; then
+            echo "::error title=Not on main::$REF ($sha) is not on main"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: GitHub release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: v${{ inputs.version }}
+          name: ${{ inputs.version }}
+          target_commitish: ${{ steps.validate.outputs.sha }}
+          body: Partner Center submission ${{ inputs.version }}.
+          generate_release_notes: true

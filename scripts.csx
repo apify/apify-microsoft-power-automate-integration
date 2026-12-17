@@ -115,56 +115,51 @@ public class Script : ScriptBase {
   /// so the scraped content is in its default dataset once the run finishes.
   /// </returns>
   private async Task<HttpResponseMessage> HandleScrapeSingleUrl() {
-    try {
-      var request = Context.Request;
-      var queryParams = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query);
+    var request = Context.Request;
+    var queryParams = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query);
 
-      // Validate query parameters
-      var validation = ValidateQueryParameters(OP_SCRAPE_SINGLE_URL_ID, queryParams);
-      if (!validation.IsValid) {
-        return CreateValidationErrorResponse(validation);
-      }
-
-      var url = queryParams["url"];
-      var crawlerType = queryParams["crawler_type"];
-
-      // Check for required parameters
-      if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(crawlerType)) {
-        var errorResponse = new HttpResponseMessage(HttpStatusCode.BadRequest);
-        errorResponse.Content = CreateJsonContent("Missing required parameter: url or crawler_type");
-        return errorResponse;
-      }
-
-      // Construct the JSON input body for the Website Content Crawler Actor
-      var inputBody = new {
-        startUrls = new[] { new { url = url } },
-        crawlerType = crawlerType,
-        maxCrawlDepth = 0,
-        maxCrawlPages = 1,
-        maxResults = 1,
-        proxyConfiguration = new { useApifyProxy = true },
-        removeCookieWarnings = true,
-        saveHtml = true,
-        saveMarkdown = true
-      };
-
-      // Set the JSON body on the original request
-      var jsonBody = JsonConvert.SerializeObject(inputBody);
-      request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
-
-      // Rewrite the virtual swagger path /v2/scrape-single-url to the real Apify Actor endpoint.
-      // The virtual path avoids a partial-duplicate path collision with RunActor (/v2/acts/{actorId}/runs)
-      // that would otherwise fail Microsoft's certification validator (PartialDuplicateOperationPath).
-      request.RequestUri = new UriBuilder(request.RequestUri) {
-        Path = SCRAPE_SINGLE_URL_ACTOR_PATH
-      }.Uri;
-
-      return await HandlePassthrough().ConfigureAwait(false);
+    // Validate query parameters
+    var validation = ValidateQueryParameters(OP_SCRAPE_SINGLE_URL_ID, queryParams);
+    if (!validation.IsValid) {
+      return CreateValidationErrorResponse(validation);
     }
-    catch (Exception ex) {
-      // Fallback to passthrough on any error
-      return await HandlePassthrough().ConfigureAwait(false);
+
+    var url = queryParams["url"];
+    var crawlerType = queryParams["crawler_type"];
+
+    // Check for required parameters
+    if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(crawlerType)) {
+      var errorResponse = new HttpResponseMessage(HttpStatusCode.BadRequest);
+      errorResponse.Content = CreateJsonContent("Missing required parameter: url or crawler_type");
+      return errorResponse;
     }
+
+    // Construct the JSON input body for the Website Content Crawler Actor
+    var inputBody = new {
+      startUrls = new[] { new { url = url } },
+      crawlerType = crawlerType,
+      maxCrawlDepth = 0,
+      maxCrawlPages = 1,
+      maxResults = 1,
+      proxyConfiguration = new { useApifyProxy = true },
+      removeCookieWarnings = true,
+      saveHtml = true,
+      saveMarkdown = true
+    };
+
+    // Set the JSON body on the original request
+    var jsonBody = JsonConvert.SerializeObject(inputBody);
+    request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+
+    // Rewrite the virtual swagger path /v2/scrape-single-url to the real Apify Actor endpoint.
+    // The virtual path avoids a partial-duplicate path collision with RunActor (/v2/acts/{actorId}/runs)
+    // that would otherwise fail Microsoft's certification validator (PartialDuplicateOperationPath).
+    request.RequestUri = new UriBuilder(request.RequestUri) {
+      Path = SCRAPE_SINGLE_URL_ACTOR_PATH
+    }.Uri;
+
+    // No fallback on exceptions: resending could start a second paid Website Content Crawler run.
+    return await HandlePassthrough().ConfigureAwait(false);
   }
 
   /// <summary>
@@ -203,14 +198,15 @@ public class Script : ScriptBase {
     request.Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
     request.RequestUri = new Uri(WEB_FETCH_ENDPOINT);
 
-    // Every call is billed, so send exactly once. Unlike the other handlers there is no passthrough
-    // fallback: it would send a second request, to the virtual /v2/web-fetch path that doesn't exist.
+    // Every call is billed, so send exactly once and turn transport failures into errors instead of retrying.
+    // A timeout returns 424, not 504: the page may already be fetched and billed, and Power Automate's default
+    // retry policy repeats 5xx. A connection failure stays 502, so it's retried: the request didn't get through.
     HttpResponseMessage response;
     try {
       response = await Context.SendAsync(request, CancellationToken).ConfigureAwait(false);
     }
     catch (OperationCanceledException) {
-      return CreateErrorResponse(HttpStatusCode.GatewayTimeout, "WEB_FETCH_TIMEOUT",
+      return CreateErrorResponse((HttpStatusCode)424, "WEB_FETCH_TIMEOUT",
         "Web Fetch did not answer in time. The page may still have been fetched and billed.");
     }
     catch (HttpRequestException ex) {
@@ -232,15 +228,9 @@ public class Script : ScriptBase {
   /// <param name="responseFormatter">Action to format the response items</param>
   /// <returns>An <see cref="HttpResponseMessage"/> with formatted content</returns>
   private async Task<HttpResponseMessage> HandleFormattedResponse(Func<HttpRequestMessage> requestModifier, Action<JArray> responseFormatter) {
-    try {
-      var modifiedRequest = requestModifier();
-      var response = await Context.SendAsync(modifiedRequest, CancellationToken).ConfigureAwait(false);
-      return await FormatApiResponse(response, responseFormatter).ConfigureAwait(false);
-    }
-    catch (Exception ex) {
-      // Fallback to passthrough on any error
-      return await HandlePassthrough().ConfigureAwait(false);
-    }
+    var modifiedRequest = requestModifier();
+    var response = await Context.SendAsync(modifiedRequest, CancellationToken).ConfigureAwait(false);
+    return await FormatApiResponse(response, responseFormatter).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -438,27 +428,22 @@ public class Script : ScriptBase {
   /// Generic method to handle schema generation operations by modifying the request, fetching data, and inferring an OpenAPI schema.
   /// </summary>
   /// <param name="requestModifier">Action to modify the request before sending</param>
+  /// <param name="buildSchema">Function that builds the schema from the fetched sample</param>
   /// <returns>An <see cref="HttpResponseMessage"/> containing the inferred OpenAPI schema as JSON.</returns>
-  private async Task<HttpResponseMessage> HandleSchemaGeneration(Action requestModifier) {
-    try {
-      requestModifier();
-      var upstreamResponse = await HandlePassthrough().ConfigureAwait(false);
+  private async Task<HttpResponseMessage> HandleSchemaGeneration(Action requestModifier, Func<JToken, JObject> buildSchema) {
+    requestModifier();
+    var upstreamResponse = await HandlePassthrough().ConfigureAwait(false);
 
-      if (!upstreamResponse.IsSuccessStatusCode) {
-        return upstreamResponse; // Return error responses as-is
-      }
-
-      var sample = await ExtractSampleFromResponse(upstreamResponse).ConfigureAwait(false);
-      var schema = InferOpenApiSchemaFromSample(sample);
-
-      var response = new HttpResponseMessage(HttpStatusCode.OK);
-      response.Content = CreateJsonContent(schema.ToString(Newtonsoft.Json.Formatting.None));
-      return response;
+    if (!upstreamResponse.IsSuccessStatusCode) {
+      return upstreamResponse; // Return error responses as-is
     }
-    catch (Exception ex) {
-      // Fallback to passthrough on any error
-      return await HandlePassthrough().ConfigureAwait(false);
-    }
+
+    var sample = await ExtractSampleFromResponse(upstreamResponse).ConfigureAwait(false);
+    var schema = buildSchema(sample);
+
+    var response = new HttpResponseMessage(HttpStatusCode.OK);
+    response.Content = CreateJsonContent(schema.ToString(Newtonsoft.Json.Formatting.None));
+    return response;
   }
 
   /// <summary>
@@ -466,33 +451,14 @@ public class Script : ScriptBase {
   /// </summary>
   /// <returns>An <see cref="HttpResponseMessage"/> containing an OpenAPI schema that describes an array of items.</returns>
   private async Task<HttpResponseMessage> HandleGetDatasetSchema() {
-    var schemaResponse = await HandleSchemaGeneration(() => ModifyRequestPath("/itemsSchemaHelper", "/items")).ConfigureAwait(false);
-    
-    if (!schemaResponse.IsSuccessStatusCode) {
-      return schemaResponse; // Return error responses as-is
-    }
-
-    try {
-      // Extract the schema JSON from the response
-      var schemaJson = await schemaResponse.Content.ReadAsStringAsync().ConfigureAwait(false);
-      var itemSchema = JObject.Parse(schemaJson);
-      
-      // Modify the schema to describe an array of items (not wrap the schema in an array)
-      var arraySchema = new JObject
-      {
+    // The items endpoint returns an array; the first item is the sample. An empty dataset has no
+    // sample, so its items get the permissive object schema.
+    return await HandleSchemaGeneration(
+      () => ModifyRequestPath("/itemsSchemaHelper", "/items"),
+      sample => new JObject {
         ["type"] = "array",
-        ["items"] = itemSchema
-      };
-      
-      // Update the response content with the array schema
-      schemaResponse.Content = CreateJsonContent(arraySchema.ToString(Newtonsoft.Json.Formatting.None));
-      
-      return schemaResponse;
-    }
-    catch (Exception ex) {
-      // Return original response on any error
-      return schemaResponse;
-    }
+        ["items"] = InferOpenApiSchemaFromSample(sample is JArray items ? items.FirstOrDefault() : sample)
+      }).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -500,7 +466,7 @@ public class Script : ScriptBase {
   /// </summary>
   /// <returns>An <see cref="HttpResponseMessage"/> containing the inferred OpenAPI schema as JSON.</returns>
   private async Task<HttpResponseMessage> HandleGetKeyValueStoreRecordSchema() {
-    return await HandleSchemaGeneration(() => ModifyRequestPath("/schemaHelper", "")).ConfigureAwait(false);
+    return await HandleSchemaGeneration(() => ModifyRequestPath("/schemaHelper", ""), InferOpenApiSchemaFromSample).ConfigureAwait(false);
   }
 
   /// <summary>
@@ -525,11 +491,10 @@ public class Script : ScriptBase {
       case JTokenType.Object:
         return InferObjectSchema((JObject)sample);
       case JTokenType.Array:
-        // Wrap arrays in an object to ensure the returned schema is always an object
         return new JObject
         {
           ["type"] = "array",
-          ["items"] = InferOpenApiSchemaFromSample(((JArray)sample).FirstOrDefault()) 
+          ["items"] = InferValueSchema(((JArray)sample).FirstOrDefault())
         };
       case JTokenType.Integer:
         return new JObject { ["type"] = "integer", ["format"] = "int64" };
@@ -551,6 +516,19 @@ public class Script : ScriptBase {
   }
 
   /// <summary>
+  /// Infers the schema of a nested value: an object property or the items of an array.
+  /// A null value or an empty array says nothing about the type, so the schema has no type and accepts any value.
+  /// </summary>
+  /// <param name="value">The nested value, or null when an array is empty.</param>
+  /// <returns>A <see cref="JObject"/> representing the OpenAPI schema of the value.</returns>
+  private JObject InferValueSchema(JToken value) {
+    if (value == null || value.Type == JTokenType.Null || value.Type == JTokenType.Undefined) {
+      return new JObject();
+    }
+    return InferOpenApiSchemaFromSample(value);
+  }
+
+  /// <summary>
   /// Infers an OpenAPI object schema from a JSON object by analyzing its properties.
   /// Recursively processes each property to build a complete schema definition.
   /// </summary>
@@ -561,7 +539,7 @@ public class Script : ScriptBase {
   private JObject InferObjectSchema(JObject obj) {
     var properties = new JObject();
     foreach (var prop in obj.Properties()) {
-      properties[prop.Name] = InferOpenApiSchemaFromSample(prop.Value);
+      properties[prop.Name] = InferValueSchema(prop.Value);
     }
     return new JObject
     {
@@ -572,7 +550,7 @@ public class Script : ScriptBase {
 
   /// <summary>
   /// Extracts a sample JSON token from the HTTP response for schema inference.
-  /// Handles JSON parsing errors gracefully and extracts the first item from arrays.
+  /// Handles JSON parsing errors gracefully. An array is returned whole; callers pick an item if they need one.
   /// </summary>
   /// <param name="response">The HTTP response containing JSON data.</param>
   /// <returns>
@@ -597,8 +575,7 @@ public class Script : ScriptBase {
       parsed = string.IsNullOrWhiteSpace(contentString) ? null : JToken.FromObject(contentString);
     }
 
-    // Extract first item, if it's an array, otherwise use as-is
-    return parsed is JArray arr && arr.Count > 0 ? arr[0] : parsed;
+    return parsed;
   }
 
   /// <summary>
@@ -700,9 +677,15 @@ public class Script : ScriptBase {
 
   /// <summary>
   /// Handles webhook deletion by forwarding the delete request to the Apify API.
+  /// A 404 means the webhook is already gone (for example, deleted in Apify Console), so it's
+  /// returned as 204 to let Power Automate finish turning off or deleting the flow.
   /// </summary>
   private async Task<HttpResponseMessage> HandleDeleteWebhook() {
-    return await Context.SendAsync(Context.Request, CancellationToken).ConfigureAwait(false);
+    var response = await Context.SendAsync(Context.Request, CancellationToken).ConfigureAwait(false);
+    if (response.StatusCode == HttpStatusCode.NotFound) {
+      return new HttpResponseMessage(HttpStatusCode.NoContent);
+    }
+    return response;
   }
 
   /// <summary>
@@ -772,7 +755,7 @@ public class Script : ScriptBase {
 
   /// <summary>
   /// Handles task webhook deletion by routing to standard webhooks endpoint.
-  /// Routes /webhooks/task/ to /webhooks/ and converts 204 to 200.
+  /// Routes /webhooks/task/ to /webhooks/ and treats 404 as success, like HandleDeleteWebhook.
   /// </summary>
   private async Task<HttpResponseMessage> HandleDeleteTaskWebhook() {
     ModifyRequestPath("/webhooks/task/", "/webhooks/");
@@ -1189,12 +1172,20 @@ public class Script : ScriptBase {
       // Not JSON, for example a gateway HTML page: report the status alone.
     }
 
-    var status = (int)response.StatusCode;
+    var statusCode = response.StatusCode;
+    // The Actor has already retried before it reports UPSTREAM_FETCH_ERROR (DNS failure, refused or blocked
+    // connection). As a 502, Power Automate's default retry policy repeats it for over 10 minutes, so return
+    // 424 Failed Dependency, which Power Automate doesn't retry.
+    if (type == "UPSTREAM_FETCH_ERROR" && (int)statusCode >= 500) {
+      statusCode = (HttpStatusCode)424;
+    }
+
+    var status = (int)statusCode;
     var message = string.IsNullOrEmpty(detail)
       ? $"Web Fetch failed with status {status}"
       : $"Web Fetch failed with status {status}: {detail}";
 
-    var errorResponse = CreateErrorResponse(response.StatusCode, type, message);
+    var errorResponse = CreateErrorResponse(statusCode, type, message);
     // Keep the rate-limit hint so retries honour it.
     errorResponse.Headers.RetryAfter = response.Headers.RetryAfter;
     return errorResponse;
